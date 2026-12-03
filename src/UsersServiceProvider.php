@@ -61,11 +61,28 @@ final class UsersServiceProvider extends ServiceProvider
         ];
     }
 
+    /**
+     * The route switches the gated route files register behind: `config key => default`, matching
+     * config/users.php and the framework's config/auth.php. Switches (not `if (config(...))` around
+     * loadRoutesFrom()) put each value in the cached route table's signature, so flipping one in
+     * config or `.env` rebuilds the table instead of serving stale routes.
+     *
+     * @var array<string, bool>
+     */
+    public const ROUTE_SWITCHES = [
+        'auth.two_factor.enabled' => false,
+        'users.user_lookup.enabled' => false,
+        'users.user_lookup.list.enabled' => false,
+    ];
+
     public function register(ApplicationContext $context): void
     {
         // Register shipped config defaults (requires framework ^1.50.1, where mergeConfig() was
         // fixed). An app's config/users.php overrides per key.
         $this->mergeConfig('users', require __DIR__ . '/../config/users.php');
+        foreach (self::ROUTE_SWITCHES as $key => $default) {
+            $this->declareRouteSwitch($key, $default);
+        }
     }
 
     // No permissions() override: the user-read slug is `users.view`, a framework CORE_PERMISSION
@@ -84,20 +101,13 @@ final class UsersServiceProvider extends ServiceProvider
         // framework's api_routes; each route file keeps its own sub-prefix, nested under this one.
         if ($this->app->has(\Glueful\Routing\Router::class)) {
             $router = $this->app->get(\Glueful\Routing\Router::class);
-            $router->group(['prefix' => api_prefix($context)], function () use ($context): void {
+            // The 2FA, lookup and list files gate themselves on the ROUTE_SWITCHES above.
+            $router->group(['prefix' => api_prefix($context)], function (): void {
                 $this->loadRoutesFrom(__DIR__ . '/../routes/account.php');
-                if ((bool) config($context, 'auth.two_factor.enabled', false)) {
-                    $this->loadRoutesFrom(__DIR__ . '/../routes/2fa.php');
-                }
+                $this->loadRoutesFrom(__DIR__ . '/../routes/2fa.php');
                 $this->loadRoutesFrom(__DIR__ . '/../routes/users.php');
-
-                if ((bool) config($context, 'users.user_lookup.enabled', false)) {
-                    $this->loadRoutesFrom(__DIR__ . '/../routes/user-lookup.php');
-
-                    if ((bool) config($context, 'users.user_lookup.list.enabled', false)) {
-                        $this->loadRoutesFrom(__DIR__ . '/../routes/user-list.php');
-                    }
-                }
+                $this->loadRoutesFrom(__DIR__ . '/../routes/user-lookup.php');
+                $this->loadRoutesFrom(__DIR__ . '/../routes/user-list.php');
             });
         }
 
