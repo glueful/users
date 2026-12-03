@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.7.0] - 2026-12-03
+
 ### Fixed
 - **Switching 2FA, user lookup or the user list off now removes their routes under the route
   cache.** `UsersServiceProvider` loaded `routes/2fa.php`, `routes/user-lookup.php` and
