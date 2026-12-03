@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Switching 2FA, user lookup or the user list off now removes their routes under the route
+  cache.** `UsersServiceProvider` loaded `routes/2fa.php`, `routes/user-lookup.php` and
+  `routes/user-list.php` behind plain `config(...)` checks, and the route cache's signature does
+  not cover `.env` values. Turning `TWO_FACTOR_ENABLED`, `USERS_USER_LOOKUP_ENABLED` or
+  `USERS_USER_LIST_ENABLED` off kept the routes live until the route cache was cleared, so an
+  opted-out lookup or list endpoint stayed reachable. They are now framework route switches
+  (`auth.two_factor.enabled`, `users.user_lookup.enabled`, `users.user_lookup.list.enabled`, all
+  default off), whose values are part of the cached table's signature; flipping one rebuilds
+  the table. The list still needs both the lookup and list switches on.
+
+### Upgrade notes
+- Requires `glueful/framework` ^1.96.0 (route switches). On an older framework the provider's
+  `register()` fails.
+- No configuration changes: the same config keys and env vars, with the same defaults.
+
 ## [2.6.0] - 2026-12-03
 
 ### Upgrade notes

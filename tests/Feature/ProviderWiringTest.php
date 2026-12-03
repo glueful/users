@@ -10,7 +10,8 @@ use Glueful\Routing\Router;
 use Symfony\Component\HttpFoundation\Request;
 
 /**
- * Provider wiring: route registration, config-gated lookup route, and the users.view permission guard.
+ * Provider wiring: route registration and the users.view permission guard. The switch-gated
+ * routes (2FA, lookup, list) are covered by UsersRouteSwitchTest.
  *
  * NOTE ON ISOLATION: the plan called for `@runInSeparateProcess` to defeat
  * `ServiceProvider::loadRoutesFrom()`'s function-`static $loaded` realpath cache (which persists
@@ -44,30 +45,11 @@ final class ProviderWiringTest extends AppTestCase
         return $router;
     }
 
-    private function bootProvider(): Router
-    {
-        $container = $this->app->getContainer();
-        $provider = new UsersServiceProvider($container);
-        $provider->register($this->context);
-        $provider->boot($this->context);
-        return $container->get(Router::class);
-    }
-
     public function test_me_route_file_registers_route(): void
     {
         $this->bootApp();
         $router = $this->loadRouteFile('/routes/users.php');
         self::assertNotNull($router->match(Request::create('/me', 'GET')), '/me registered by routes/users.php');
-    }
-
-    public function test_lookup_route_file_registers_route(): void
-    {
-        $this->bootApp();
-        $router = $this->loadRouteFile('/routes/user-lookup.php');
-        self::assertNotNull(
-            $router->match(Request::create('/users/u-1', 'GET')),
-            '/users/{uuid} registered by routes/user-lookup.php'
-        );
     }
 
     public function test_password_reset_routes_are_rate_limited(): void
@@ -84,22 +66,6 @@ final class ProviderWiringTest extends AppTestCase
         }
     }
 
-    public function test_register_gates_lookup_off_by_default(): void
-    {
-        // Absence is order-independent: a freshly-booted router only ever matches /users if THIS
-        // boot() loaded user-lookup.php, which it must not when the lookup is disabled.
-        $this->bootApp(); // no app config/users.php → shipped default (lookup disabled)
-        $router = $this->bootProvider();
-        self::assertNull($router->match(Request::create('/users/u-1', 'GET')), 'lookup gated off by default');
-    }
-
-    // NB: `/users/{uuid}` presence is asserted order-independently by
-    // test_lookup_route_file_registers_route (direct file load). A register()-based presence test
-    // for routes/user-lookup.php would be order-dependent now that the Phase 2 list tests also boot
-    // that file via boot() — loadRoutesFrom()'s static $loaded cache makes only the first loader
-    // win. The boot() conditional-load path is covered by test_list_route_present_when_both_flags
-    // (sole register()-loader of routes/user-list.php) plus the absence tests.
-
     public function test_provider_declares_no_catalog_permissions(): void
     {
         // The user-read slug is `users.view`, a framework CORE_PERMISSION already declared in the
@@ -112,46 +78,12 @@ final class ProviderWiringTest extends AppTestCase
         self::assertSame([], $slugs);
     }
 
-    public function test_two_factor_routes_follow_auth_config_gate(): void
-    {
-        $this->bootApp(['auth.php' => "['two_factor'=>['enabled'=>true]]"]);
-        $router = $this->bootProvider();
-
-        // boot() versions all users routes via api_prefix(), so the 2FA route is at <prefix>/2fa/enable.
-        $prefix = api_prefix($this->context);
-        self::assertNotNull($router->match(Request::create($prefix . '/2fa/enable', 'POST')));
-    }
-
     public function test_show_method_carries_requires_permission(): void
     {
         $rm = new \ReflectionMethod(\Glueful\Extensions\Users\Controllers\UserController::class, 'show');
         $attrs = $rm->getAttributes(\Glueful\Auth\Attributes\RequiresPermission::class);
         self::assertCount(1, $attrs);
         self::assertSame('users.view', $attrs[0]->newInstance()->name);
-    }
-
-    public function test_user_list_route_file_registers_route(): void
-    {
-        $this->bootApp();
-        $router = $this->loadRouteFile('/routes/user-list.php');
-        self::assertNotNull($router->match(Request::create('/users', 'GET')), '/users registered by routes/user-list.php');
-    }
-
-    public function test_list_route_absent_unless_both_flags(): void
-    {
-        // lookup on, list off → no /users
-        $this->bootApp(['users.php' => "['user_lookup'=>['enabled'=>true,'list'=>['enabled'=>false]]]"]);
-        $router = $this->bootProvider();
-        $prefix = api_prefix($this->context);
-        self::assertNull($router->match(Request::create($prefix . '/users', 'GET')), 'list gated off when list.enabled=false');
-    }
-
-    public function test_list_route_present_when_both_flags(): void
-    {
-        $this->bootApp(['users.php' => "['user_lookup'=>['enabled'=>true,'list'=>['enabled'=>true]]]"]);
-        $router = $this->bootProvider();
-        $prefix = api_prefix($this->context);
-        self::assertNotNull($router->match(Request::create($prefix . '/users', 'GET')), 'list registered when both flags on');
     }
 
     public function test_index_method_carries_requires_permission(): void

@@ -3,18 +3,20 @@
 /**
  * glueful/users user-lookup route — GET /users/{uuid}.
  *
- * Loaded by UsersServiceProvider::register() ONLY when config('users.user_lookup.enabled')
- * is true (default false; set USERS_USER_LOOKUP_ENABLED=true or override config/users.php).
- * Because the gate is config-driven (app-overridable) it is evaluated in register() where the
- * ApplicationContext is available — so this route lives in its own file that register() either
- * loads or skips. When skipped, /users/{uuid} does not exist (404).
+ * Registered only while the `users.user_lookup.enabled` route switch is on
+ * (USERS_USER_LOOKUP_ENABLED, default off); otherwise /users/{uuid} does not exist (404). The
+ * switch's value is part of the cached route table's signature, so turning it off in `.env`
+ * removes the route instead of leaving it live under the route cache.
  *
  * @var \Glueful\Routing\Router $router
  */
 
 use Glueful\Extensions\Users\Controllers\UserController;
+use Glueful\Routing\Router;
 
-$router->get('/users/{uuid}', [UserController::class, 'show'])
-    ->middleware(['auth', 'gate_permissions'])
-    ->where('uuid', '[A-Za-z0-9_-]+')
-    ->name('users.show');
+$router->whenEnabled('users.user_lookup.enabled', function (Router $router): void {
+    $router->get('/users/{uuid}', [UserController::class, 'show'])
+        ->middleware(['auth', 'gate_permissions'])
+        ->where('uuid', '[A-Za-z0-9_-]+')
+        ->name('users.show');
+});
