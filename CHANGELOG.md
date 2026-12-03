@@ -7,6 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.6.0] - 2026-12-03
+
+### Upgrade notes
+- `Models\User::$email` is now `?string`. Code that reads it as a string must handle `null`.
+- `TwoFactorService::beginLogin()` now throws `EmailRequiredException` (422) when the user has
+  no email. It used to throw `InvalidArgumentException` when `email` was absent, and sent the
+  PIN to an empty address when `email` was `''`, which is what the framework's login passes.
+- No migration. `users.email` has been nullable, with a separate unique index, since migration
+  001. Only `create()` required an address.
+
+### Added
+- **Accounts without an email.** `UserRepository::create()` now needs only `username` and
+  `password`. A missing, null or blank `email` is stored as `NULL`, and any number of accounts
+  can have none. A present email is still validated and must be unique. `update()` also stores
+  a blank email as `NULL`.
+- `Glueful\Extensions\Users\Exceptions\EmailRequiredException` (422, carries the user uuid).
+  Email two-factor throws it for an account without an email: `beginEnable()`, so
+  `POST /2fa/enable`, and `beginLogin()`. The second factor is never skipped. The flows that
+  start from an address the caller sends (verify email, OTP, forgot/reset password) can't reach
+  such an account, so they behave as for an unknown address.
+
+### Changed
+- `UserRepository::update()` refuses to clear the email of an account with two-factor on, by
+  throwing `EmailRequiredException`. Without an address, its login challenge could not be sent.
+- `php glueful 2fa:enable` refuses an account without an email instead of enabling 2FA the
+  account could never complete.
+
+### Fixed
+- `php glueful security:reset-password` now resets by uuid instead of email,
+  so it works for an account without an email.
+
 ## [2.5.6] - 2026-11-03
 ### Fixed
 - `UserProvider` now carries `email_verified_at` in the identity's claims, so the core login's

@@ -10,7 +10,7 @@ class User
         public readonly string $uuid,
         public readonly string $id, // OIDC standard ID field
         public readonly string $username,
-        public readonly string $email,
+        public readonly ?string $email, // null when the account has no email address
         public readonly int $updatedAt,
         public readonly bool $emailVerified = false,
         public readonly string $locale = 'en-US',
@@ -39,7 +39,7 @@ class User
             uuid: $data['uuid'],
             id: (string)($data['id'] ?? $data['uuid']), // Use id field or fallback to uuid
             username: $data['username'],
-            email: $data['email'],
+            email: isset($data['email']) && $data['email'] !== '' ? (string) $data['email'] : null,
             updatedAt: $data['updated_at'] ?? time(),
             emailVerified: $data['email_verified'] ?? false,
             locale: $data['locale'] ?? 'en-US',
