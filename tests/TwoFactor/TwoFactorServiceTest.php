@@ -11,6 +11,7 @@ use Glueful\Auth\TwoFactor\Exceptions\InvalidChallengeTokenException;
 use Glueful\Auth\TwoFactor\Exceptions\InvalidTwoFactorCodeException;
 use Glueful\Auth\TwoFactor\Exceptions\TwoFactorNotEnabledException;
 use Glueful\Auth\TwoFactor\JtiBlocklist;
+use Glueful\Extensions\Users\Exceptions\EmailRequiredException;
 use Glueful\Extensions\Users\TwoFactor\TwoFactorService;
 use Glueful\Bootstrap\ApplicationContext;
 use Glueful\Cache\Drivers\ArrayCacheDriver;
@@ -189,11 +190,52 @@ final class TwoFactorServiceTest extends TestCase
         $this->assertArrayNotHasKey('password', $entry['user']);
     }
 
-    public function testBeginLoginRequiresUuidAndEmail(): void
+    public function testBeginLoginRequiresUuid(): void
     {
         $svc = $this->makeService();
         $this->expectException(\InvalidArgumentException::class);
-        $svc->beginLogin(['uuid' => 'u-3'], 'jwt');
+        $svc->beginLogin(['email' => 'user@example.com'], 'jwt');
+    }
+
+    /**
+     * An account with no email cannot finish an email-2FA login -- and the second factor is
+     * never skipped for it. The framework's LoginOrchestrator passes a missing email as ''.
+     *
+     * @dataProvider missingEmails
+     */
+    public function testBeginLoginRefusesAnAccountWithoutAnEmail(array $user): void
+    {
+        $svc = $this->makeService();
+        try {
+            $svc->beginLogin($user, 'jwt');
+            $this->fail('a login challenge must not be issued without an email');
+        } catch (EmailRequiredException $e) {
+            $this->assertSame('u-3', $e->userUuid());
+            $this->assertSame(422, $e->getStatusCode());
+        }
+        $this->assertCount(0, $this->sentNotifications);
+    }
+
+    /** @return array<string, array{array<string, mixed>}> */
+    public static function missingEmails(): array
+    {
+        return [
+            'absent' => [['uuid' => 'u-3']],
+            'null' => [['uuid' => 'u-3', 'email' => null]],
+            'empty, as the framework passes it' => [['uuid' => 'u-3', 'email' => '']],
+        ];
+    }
+
+    public function testBeginEnableRefusesAnAccountWithoutAnEmail(): void
+    {
+        $svc = $this->makeService();
+        try {
+            $svc->beginEnable('u-1', '');
+            $this->fail('2FA enrollment must not start without an email');
+        } catch (EmailRequiredException $e) {
+            $this->assertSame('u-1', $e->userUuid());
+        }
+        $this->assertCount(0, $this->sentNotifications);
     }
 
     public function testVerifyEnableSetsColumn(): void

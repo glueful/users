@@ -34,11 +34,18 @@ final class EnableCommand extends BaseCommand
         /** @var Connection $db */
         $db = $this->getServiceDynamic('database');
 
-        $affected = $db->table('users')->where('uuid', $uuid)->update(['two_factor_enabled' => true]);
-        if ($affected === 0) {
+        $user = $db->table('users')->where('uuid', $uuid)->first();
+        if ($user === null) {
             $output->writeln("<error>No user found with uuid {$uuid}</error>");
             return self::FAILURE;
         }
+        if (trim((string) ($user['email'] ?? '')) === '') {
+            // The login challenge is emailed; with no address the account could never log in.
+            $output->writeln("<error>User {$uuid} has no email address; email 2FA needs one.</error>");
+            return self::FAILURE;
+        }
+
+        $db->table('users')->where('uuid', $uuid)->update(['two_factor_enabled' => true]);
 
         $output->writeln("<info>2FA enabled for {$uuid}.</info>");
         $output->writeln(

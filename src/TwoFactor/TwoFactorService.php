@@ -13,6 +13,7 @@ use Glueful\Auth\TwoFactor\Exceptions\TwoFactorNotEnabledException;
 use Glueful\Bootstrap\ApplicationContext;
 use Glueful\Cache\CacheStore;
 use Glueful\Database\Connection;
+use Glueful\Extensions\Users\Exceptions\EmailRequiredException;
 use Glueful\Notifications\Contracts\Notifiable;
 use Glueful\Notifications\Services\NotificationService;
 use Glueful\Security\OTP;
@@ -108,9 +109,14 @@ final class TwoFactorService implements TwoFactorServiceInterface
      * enable-purpose verify path does not issue tokens.
      *
      * @return array{token: string, expires_in: int, delivered_to: string}
+     * @throws EmailRequiredException when the account has no email address
      */
     public function beginEnable(string $userUuid, string $email): array
     {
+        if (trim($email) === '') {
+            throw EmailRequiredException::forTwoFactor($userUuid);
+        }
+
         return $this->dispatchChallenge(
             ['uuid' => $userUuid, 'email' => $email],
             $email,
@@ -127,11 +133,17 @@ final class TwoFactorService implements TwoFactorServiceInterface
      *                                    ALLOWED_USER_FIELDS are silently dropped.
      * @param string|null $preferredProvider Provider name from /auth/login (jwt, ldap, saml, ...).
      * @return array{token: string, expires_in: int, delivered_to: string}
+     * @throws EmailRequiredException when the account has no email address to send the PIN to
      */
     public function beginLogin(array $user, ?string $preferredProvider = null): array
     {
-        if (!isset($user['uuid'], $user['email'])) {
-            throw new \InvalidArgumentException('beginLogin requires user[uuid] and user[email]');
+        if (!isset($user['uuid'])) {
+            throw new \InvalidArgumentException('beginLogin requires user[uuid]');
+        }
+        // Never skip the second factor: an account with 2FA on but no address (cleared outside
+        // UserRepository::update(), which refuses that) cannot finish logging in.
+        if (trim((string) ($user['email'] ?? '')) === '') {
+            throw EmailRequiredException::forTwoFactor((string) $user['uuid']);
         }
         $projected = $this->projectUser($user);
         return $this->dispatchChallenge(

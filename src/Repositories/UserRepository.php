@@ -11,6 +11,7 @@ use Glueful\Validation\Validator;
 use Glueful\Database\Connection;
 use Glueful\Http\Exceptions\Domain\DatabaseException;
 use Glueful\Bootstrap\ApplicationContext;
+use Glueful\Extensions\Users\Exceptions\EmailRequiredException;
 
 /**
  * User Repository
@@ -316,14 +317,17 @@ class UserRepository extends BaseRepository
      * Inserts a new user record with basic information.
      * Additional profile data should be added separately.
      *
-     * @param array<string, mixed> $userData User data (username, email, password, etc.)
+     * Only `username` and `password` are required. `email` is optional: a missing, null or empty
+     * email is stored as NULL (the column is unique when present, and NULLs never collide).
+     *
+     * @param array<string, mixed> $userData User data (username, password, optional email, etc.)
      * @return string New user UUID
      * @throws \InvalidArgumentException If validation fails
      */
     public function create(array $userData): string
     {
         // Validate required fields
-        $required = ['username', 'email', 'password'];
+        $required = ['username', 'password'];
         foreach ($required as $field) {
             if (($userData[$field] ?? '') === '') {
                 throw new \InvalidArgumentException("Field '{$field}' is required");
@@ -337,15 +341,17 @@ class UserRepository extends BaseRepository
             throw new \InvalidArgumentException('Invalid username format');
         }
 
-        try {
-            EmailDTO::from(['email' => $userData['email']]);
-        } catch (\Glueful\Validation\ValidationException $e) {
-            throw new \InvalidArgumentException('Invalid email format');
-        }
+        $userData['email'] = self::normalizeEmail($userData['email'] ?? null);
+        if ($userData['email'] !== null) {
+            try {
+                EmailDTO::from(['email' => $userData['email']]);
+            } catch (\Glueful\Validation\ValidationException $e) {
+                throw new \InvalidArgumentException('Invalid email format');
+            }
 
-        // Check for duplicates
-        if ($this->emailExists($userData['email'])) {
-            throw new \InvalidArgumentException("Email '{$userData['email']}' already exists");
+            if ($this->emailExists($userData['email'])) {
+                throw new \InvalidArgumentException("Email '{$userData['email']}' already exists");
+            }
         }
 
         if ($this->usernameExists($userData['username'])) {
@@ -368,16 +374,31 @@ class UserRepository extends BaseRepository
      * Use this method for username, email, or status changes.
      * For password updates, use setNewPassword() instead.
      *
+     * An `email` of null or '' clears the address (stored as NULL). Clearing it is refused while
+     * the account has email two-factor on, since its login challenge would have nowhere to go.
+     *
      * @param string|int $id User UUID to update
      * @param array<string, mixed> $userData Updated user data
      * @param string|null $updatedByUserId UUID of user making the update (for audit)
      * @return bool Success status
+     * @throws EmailRequiredException when clearing the email of an account with two-factor on
      */
     public function update($id, array $userData, ?string $updatedByUserId = null): bool
     {
         // Remove fields that shouldn't be updated directly
         unset($userData['password']); // Use setNewPassword for password changes
         unset($userData['uuid']);     // Primary key shouldn't be changed
+
+        if (array_key_exists('email', $userData)) {
+            $userData['email'] = self::normalizeEmail($userData['email']);
+            if ($userData['email'] === null) {
+                $current = $this->findByUuid((string) $id);
+                $twoFactor = $current['two_factor_enabled'] ?? false;
+                if ($twoFactor === true || $twoFactor === 1 || $twoFactor === '1') {
+                    throw EmailRequiredException::forTwoFactor((string) $id);
+                }
+            }
+        }
 
         // Get current user ID for audit if not provided
         if ($updatedByUserId === null) {
@@ -724,6 +745,17 @@ class UserRepository extends BaseRepository
     public function emailExists(string $email, ?string $excludeUuid = null): bool
     {
         return $this->valueTaken('email', $email, $excludeUuid);
+    }
+
+    /** A missing, null or blank email is "no email" (NULL); anything else is trimmed. */
+    private static function normalizeEmail(mixed $email): ?string
+    {
+        if ($email === null) {
+            return null;
+        }
+        $email = trim((string) $email);
+
+        return $email === '' ? null : $email;
     }
 
     /**

@@ -134,9 +134,9 @@ class ResetPasswordCommand extends BaseSecurityCommand
 
             // Update the user's password
             $success = $userRepository->setNewPassword(
-                $user['email'], // Use email as identifier for consistency
+                (string) $user['uuid'], // every account has a uuid; email is optional
                 $hashedPassword,
-                'email'
+                'uuid'
             );
 
             if ($success) {

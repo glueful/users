@@ -160,7 +160,30 @@ $uuid = $repo->create([
     'email'    => 'jdoe@example.com',
     'password' => 'secret',
 ]);
+
+// Email is optional: username + password is enough
+$tillUuid = $repo->create([
+    'username' => 'till-01',
+    'password' => 'secret',
+]);
 ```
+
+### Accounts without an email
+
+Only `username` and `password` are required. Staff and till logins, kiosks, and username- or
+phone-based sign-in don't need an address. A missing, null or blank email is stored as `NULL`.
+A present email is still validated and unique. Such an account logs in by username.
+
+The email flows behave like this for an account without an email:
+
+- **Verify email, OTP, forgot/reset password:** these start from an address the caller sends,
+  so they never reach the account. Forgot-password gives its usual non-revealing answer.
+- **Email two-factor:** `POST /2fa/enable` and `php glueful 2fa:enable` refuse it.
+  `TwoFactorService` throws `Glueful\Extensions\Users\Exceptions\EmailRequiredException` (422).
+- **Login with 2FA on:** if the address is removed anyway, login fails with the same exception.
+  The second factor is never skipped.
+- **Clearing the email:** `UserRepository::update()` refuses to clear the email of an account
+  with 2FA on.
 
 ## Database Schema
 
@@ -172,7 +195,7 @@ Migrations run at `IDENTITY` priority (before app and dependent extensions) unde
 |--------|-------|
 | `uuid` | Primary principal id (unique) |
 | `username` | Unique |
-| `email` | Unique |
+| `email` | Optional (nullable); unique when present |
 | `password` | Hashed |
 | `status` | Defaults to `active` |
 | `two_factor_enabled` | Boolean; owned by the 2FA service |
