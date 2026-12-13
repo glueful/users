@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+- **An emailed code allows five attempts.** Email-verification and password-reset codes had no
+  limit of their own. Attempts are now counted on the code, before it is checked and with an
+  atomic cache operation, whatever address they come from; after the fifth wrong one the code is
+  dead and a new one must be requested. This covers codes stored in the file fallback too.
+- **A code works only for what it was sent for.** Email-verification and password-reset codes
+  shared one slot per address, so each was accepted for the other and sending one replaced the
+  other. `POST /auth/verify-otp` takes the same requests as before: `purpose=password_reset` for a
+  reset code, no purpose for an email-verification code.
+
+### Changed
+- **Wrong codes no longer block the password reset after three attempts.** Three wrong codes for
+  an address, from anyone, stopped its reset mails for 30 minutes. Now it takes fifty within an
+  hour on codes of the same purpose; then none are sent or accepted for up to an hour. The same
+  limit now applies to email-verification codes.
+- `POST /auth/resend-otp` sends a code for the same purpose as the last one sent to the address,
+  so a client can keep calling it from its reset screen with only the `email`. It also accepts
+  `purpose` (`password_reset` or `email_verification`). It always sent an email-verification code.
+
+### Upgrade notes
+- Password-reset codes sent before the upgrade (valid for 15 minutes) are not accepted after it;
+  the user requests a new one.
+- Password-reset codes are now cached under `password_reset_otp:` instead of
+  `email_verification:`. Only tests that write codes into the cache directly need a change.
+
 ## [2.7.0] - 2026-12-03
 
 ### Fixed

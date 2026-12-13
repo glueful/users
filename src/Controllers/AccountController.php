@@ -15,6 +15,7 @@ use Glueful\Extensions\Users\Services\EmailVerification;
 use Glueful\Extensions\Users\Repositories\UserRepository;
 use Glueful\Extensions\Users\Http\DTOs\EmailInputData;
 use Glueful\Extensions\Users\Http\DTOs\OtpDispatchData;
+use Glueful\Extensions\Users\Http\DTOs\ResendOtpInputData;
 use Glueful\Extensions\Users\Http\DTOs\ResetPasswordInputData;
 use Glueful\Extensions\Users\Http\DTOs\VerifyOtpInputData;
 use Glueful\Routing\Attributes\ApiOperation;
@@ -120,10 +121,12 @@ final class AccountController
     /** Resend OTP code. */
     #[ApiOperation(
         summary: 'Resend OTP',
-        description: 'Resends the one-time password (OTP) to the user\'s email. Body: `email` (required).',
+        description: 'Sends a new one-time password (OTP) to the user\'s email. Body: `email` (required), '
+            . '`purpose` (optional; password_reset or email_verification). Without a purpose, the new '
+            . 'code is for what the last one was for.',
         tags: ['Authentication'],
     )]
-    #[ApiRequestBody(EmailInputData::class)]
+    #[ApiRequestBody(ResendOtpInputData::class)]
     #[ApiResponse(200, OtpDispatchData::class, description: 'OTP resent successfully')]
     #[ApiResponse(400, description: 'Invalid email address')]
     #[ApiResponse(404, description: 'Email not found')]
@@ -134,10 +137,20 @@ final class AccountController
             throw ValidationException::forField('email', 'Email address is required');
         }
 
-        $otp = $this->verifier->generateOTP();
-        $result = $this->verifier->sendVerificationEmail($postData['email'], $otp);
-        if (!$result['success']) {
-            throw ValidationException::forField('email', $result['message'] ?? 'Failed to send verification email');
+        // A code works only for the purpose it was sent for, and clients of both flows call this
+        // endpoint with nothing but the address.
+        $purpose = $postData['purpose'] ?? $this->verifier->lastPurpose($postData['email']);
+        if ($purpose === EmailVerification::PURPOSE_PASSWORD_RESET) {
+            $this->sendPasswordResetCode($postData['email']);
+        } else {
+            $otp = $this->verifier->generateOTP();
+            $result = $this->verifier->sendVerificationEmail($postData['email'], $otp);
+            if (!$result['success']) {
+                throw ValidationException::forField(
+                    'email',
+                    $result['message'] ?? 'Failed to send verification email'
+                );
+            }
         }
 
         return new OtpDispatchData(
@@ -164,21 +177,7 @@ final class AccountController
             throw ValidationException::forField('email', 'Email address is required');
         }
 
-        if (!$this->userExists($postData['email'])) {
-            if ((bool) config($this->context, 'security.auth.generic_error_responses', true)) {
-                return new OtpDispatchData(
-                    email: $postData['email'],
-                    expires_in: EmailVerification::OTP_EXPIRY_MINUTES * 60,
-                    message: 'Password reset instructions have been sent to your email',
-                );
-            }
-            throw ValidationException::forField('email', 'User not found with the provided email address');
-        }
-
-        $result = EmailVerification::sendPasswordResetEmail($postData['email'], $this->context);
-        if (!$result['success']) {
-            throw ValidationException::forField('email', $result['message'] ?? 'Failed to send reset email');
-        }
+        $this->sendPasswordResetCode($postData['email']);
 
         return new OtpDispatchData(
             email: $postData['email'],
@@ -227,6 +226,22 @@ final class AccountController
         return Response::success([
             'updated_at' => date('Y-m-d\TH:i:s\Z')
         ], 'Password has been reset successfully');
+    }
+
+    /** Sends nothing, and says so only when configured to, if no account has the address. */
+    private function sendPasswordResetCode(string $email): void
+    {
+        if (!$this->userExists($email)) {
+            if ((bool) config($this->context, 'security.auth.generic_error_responses', true)) {
+                return;
+            }
+            throw ValidationException::forField('email', 'User not found with the provided email address');
+        }
+
+        $result = EmailVerification::sendPasswordResetEmail($email, $this->context);
+        if (!$result['success']) {
+            throw ValidationException::forField('email', $result['message'] ?? 'Failed to send reset email');
+        }
     }
 
     private function userExists(string $email): bool

@@ -16,8 +16,8 @@ use Glueful\Helpers\CacheHelper;
 /**
  * Email Verification System
  *
- * Handles OTP generation, verification, and rate limiting for email verification.
- * Includes protection against brute force and spam attempts.
+ * Sends and verifies the emailed one-time codes of email verification and password reset. A code
+ * works once, only for the purpose it was sent for, and allows a fixed number of attempts.
  */
 class EmailVerification
 {
@@ -27,11 +27,26 @@ class EmailVerification
     /** @var int OTP validity period in minutes */
     public const OTP_EXPIRY_MINUTES = 15;
 
-    /** @var string Cache prefix for OTP storage */
+    /** Purpose of a code that verifies an email address */
+    public const PURPOSE_VERIFICATION = 'email_verification';
+
+    /** Purpose of a code that resets a password; also what clients send as `purpose` */
+    public const PURPOSE_PASSWORD_RESET = 'password_reset';
+
+    /** @var string Cache prefix for email-verification codes */
     private const OTP_PREFIX = 'email_verification:';
 
-    /** @var string Cache prefix for failed attempts */
-    private const ATTEMPTS_PREFIX = 'email_verification_attempts:';
+    /** @var string Cache prefix for password-reset codes */
+    private const RESET_OTP_PREFIX = 'password_reset_otp:';
+
+    /** @var string Cache prefix for the attempts made on a code */
+    private const ATTEMPT_PREFIX = 'otp_attempt:';
+
+    /** @var string Cache prefix for the wrong attempts made on an address's codes */
+    private const WRONG_PREFIX = 'otp_wrong:';
+
+    /** @var string Cache prefix for what the last code sent to an address was for */
+    private const LAST_PURPOSE_PREFIX = 'otp_last_purpose:';
 
     /** @var string Cache prefix for verified password-reset grants */
     private const PASSWORD_RESET_TOKEN_PREFIX = 'password_reset:';
@@ -42,11 +57,19 @@ class EmailVerification
     /** @var int Password-reset token validity period in seconds */
     public const PASSWORD_RESET_TOKEN_TTL = 900;
 
-    /** @var int Maximum failed attempts before blocking */
-    private const MAX_ATTEMPTS = 3;
+    /** @var int Attempts a code allows, the successful one included */
+    private const MAX_ATTEMPTS = 5;
 
-    /** @var int Cooldown period in minutes after max attempts */
-    private const COOLDOWN_MINUTES = 30;
+    /**
+     * @var int Wrong attempts on an address's codes of one purpose, within WRONG_WINDOW_SECONDS,
+     *          before no more codes are sent or accepted
+     */
+    private const MAX_WRONG_ATTEMPTS = 50;
+
+    private const WRONG_WINDOW_SECONDS = 3600;
+
+    /** @var int How long resend-otp remembers what the last code was for, in seconds */
+    private const LAST_PURPOSE_TTL = 86400;
 
     /** @var NotificationService Notification service instance */
     private NotificationService $notificationService;
@@ -177,9 +200,17 @@ class EmailVerification
     public function sendVerificationEmail(string $email, string $otp): array
     {
         try {
+            if ($this->isRateLimited(self::PURPOSE_VERIFICATION, $email)) {
+                return [
+                    'success' => false,
+                    'message' => 'Too many attempts. Please try again later.',
+                    'error_code' => 'rate_limited'
+                ];
+            }
+
             // Store OTP in Redis before sending email
             $hashedOTP = OTP::hashOTP($otp);
-            $stored = $this->storeOTP($email, $hashedOTP);
+            $stored = $this->storeOTP(self::PURPOSE_VERIFICATION, $email, $hashedOTP);
 
             if (!$stored) {
                 error_log("Failed to store OTP in cache for email: $email");
@@ -289,14 +320,17 @@ class EmailVerification
     /**
      * Store OTP in cache
      *
+     * @param string $purpose One of the PURPOSE_* constants
      * @param string $email User email
      * @param string $hashedOTP Hashed OTP value
      * @return bool True if stored successfully
      */
-    private function storeOTP(string $email, string $hashedOTP): bool
+    private function storeOTP(string $purpose, string $email, string $hashedOTP): bool
     {
         try {
-            $key = self::OTP_PREFIX . $this->sanitizeEmailForCacheKey($email);
+            $this->cache->set($this->lastPurposeKey($email), $purpose, self::LAST_PURPOSE_TTL);
+
+            $key = $this->codeKey($purpose, $email);
             $data = [
                 'otp' => $hashedOTP,
                 'timestamp' => time()
@@ -353,7 +387,7 @@ class EmailVerification
 
             $filePath = $storagePath . md5($key) . '.tmp';
             $data['expiry'] = time() + self::OTP_EXPIRY_MINUTES * 60;
-            $success = file_put_contents($filePath, json_encode($data)) !== false;
+            $success = file_put_contents($filePath, json_encode($data), LOCK_EX) !== false;
 
             if ($success) {
                 error_log("Successfully stored OTP using file-based fallback");
@@ -367,9 +401,9 @@ class EmailVerification
     }
 
     /**
-     * Verify provided OTP
+     * Verify an email-verification code (not a password-reset one).
      *
-     * Validates OTP and handles failed attempts.
+     * A code works once, and stops working after MAX_ATTEMPTS attempts, whoever made them.
      *
      * @param string $email User email
      * @param string $providedOTP OTP to verify
@@ -377,100 +411,136 @@ class EmailVerification
      */
     public function verifyOTP(string $email, string $providedOTP, bool $markEmailVerified = true): bool
     {
-        $key = self::OTP_PREFIX . $this->sanitizeEmailForCacheKey($email);
-        $stored = $this->cache->get($key);
-        $fromFallback = false;
-
-        if (
-            !is_array($stored) ||
-            !isset($stored['otp']) ||
-            $stored['otp'] === '' ||
-            !isset($stored['timestamp']) ||
-            $stored['timestamp'] === ''
-        ) {
-            $stored = $this->readOTPAlternative($key);
-            $fromFallback = $stored !== null;
-            if ($stored === null) {
-                $this->incrementAttempts($email);
-
-
-                return false;
-            }
+        if (!$this->consumeCode(self::PURPOSE_VERIFICATION, $email, $providedOTP)) {
+            return false;
         }
 
-        $isValid = OTP::verifyHashedOTP($providedOTP, $stored['otp']);
-
-        if ($isValid) {
-            // Clear rate limiting on success
-            $this->cache->delete($key);
-            if ($fromFallback) {
-                $this->deleteOTPAlternative($key);
-            }
-
-            if ($markEmailVerified) {
-                // Update email_verified_at timestamp if user exists
-                try {
-                    $userRepository = new UserRepository();
-                    $user = $userRepository->findByEmail($email);
-                    if (is_array($user) && isset($user['uuid'])) {
-                        // Update the email_verified_at timestamp
-                        $userRepository->update($user['uuid'], [
-                            'email_verified_at' => date('Y-m-d H:i:s')
-                        ]);
-                    }
-                } catch (\Exception $e) {
-                    // Log the error but don't fail the verification
-                    error_log("Failed to update email_verified_at timestamp: " . $e->getMessage());
+        if ($markEmailVerified) {
+            // Update email_verified_at timestamp if user exists
+            try {
+                $userRepository = new UserRepository();
+                $user = $userRepository->findByEmail($email);
+                if (is_array($user) && isset($user['uuid'])) {
+                    // Update the email_verified_at timestamp
+                    $userRepository->update($user['uuid'], [
+                        'email_verified_at' => date('Y-m-d H:i:s')
+                    ]);
                 }
+            } catch (\Exception $e) {
+                // Log the error but don't fail the verification
+                error_log("Failed to update email_verified_at timestamp: " . $e->getMessage());
             }
-
-
-            return true;
         }
 
-        // Increment failed attempts
-        $this->incrementAttempts($email);
+        return true;
+    }
 
+    /** Whether the code is the one last sent to the address for this purpose; if so, use it up. */
+    private function consumeCode(string $purpose, string $email, string $providedOTP): bool
+    {
+        if ($this->isRateLimited($purpose, $email)) {
+            return false;
+        }
 
-        return false;
+        $key = $this->codeKey($purpose, $email);
+        $stored = $this->cache->get($key);
+
+        if (is_array($stored) && ($stored['otp'] ?? '') !== '' && ($stored['timestamp'] ?? '') !== '') {
+            $hash = (string) $stored['otp'];
+            // Counted before the code is checked, so simultaneous attempts cannot outrun the limit.
+            $attempt = $this->claimSlot(
+                $this->attemptPrefix($hash),
+                self::MAX_ATTEMPTS,
+                self::OTP_EXPIRY_MINUTES * 60
+            );
+        } else {
+            [$hash, $attempt] = $this->takeFallbackAttempt($key);
+        }
+
+        if ($attempt === null) {
+            return false;
+        }
+
+        if (!OTP::verifyHashedOTP($providedOTP, $hash)) {
+            $this->claimSlot(
+                $this->wrongPrefix($purpose, $email),
+                self::MAX_WRONG_ATTEMPTS,
+                self::WRONG_WINDOW_SECONDS
+            );
+            return false;
+        }
+
+        // Of simultaneous requests with the right code, one wins.
+        if ($this->claimSlot($this->attemptPrefix($hash) . ':used', 1, self::OTP_EXPIRY_MINUTES * 60) === null) {
+            return false;
+        }
+
+        $this->cache->delete($key);
+        $this->deleteOTPAlternative($key);
+        if ($this->lastPurpose($email) === $purpose) {
+            $this->cache->delete($this->lastPurposeKey($email));
+        }
+
+        return true;
     }
 
     /**
-     * @return array{otp:string,timestamp:int}|null
+     * Take the first free of $max numbered slots; null when all are taken. Taking one is atomic
+     * on every cache driver, unlike reading a counter and writing it back.
      */
-    private function readOTPAlternative(string $key): ?array
+    private function claimSlot(string $prefix, int $max, int $ttl): ?int
     {
-        $filePath = $this->otpAlternativePath($key);
-        if (!is_file($filePath)) {
-            return null;
+        for ($slot = 1; $slot <= $max; $slot++) {
+            if ($this->cache->setNx($prefix . ':' . $slot, 1, $ttl)) {
+                return $slot;
+            }
         }
 
-        $raw = file_get_contents($filePath);
-        if ($raw === false || $raw === '') {
-            return null;
+        return null;
+    }
+
+    /**
+     * Read the code stored in a file and count this attempt on it, under one lock.
+     *
+     * @return array{string, int|null} The code's hash and the attempt's number, null for none left
+     */
+    private function takeFallbackAttempt(string $key): array
+    {
+        $filePath = $this->otpAlternativePath($key);
+        $handle = is_file($filePath) ? @fopen($filePath, 'r+') : false;
+        if ($handle === false) {
+            return ['', null];
         }
 
         try {
-            $data = json_decode($raw, true, 512, JSON_THROW_ON_ERROR);
-        } catch (\JsonException) {
-            $this->deleteOTPAlternative($key);
-            return null;
-        }
+            if (!flock($handle, LOCK_EX)) {
+                return ['', null];
+            }
+            $data = json_decode((string) stream_get_contents($handle), true);
+            if (
+                !is_array($data)
+                || !isset($data['otp'], $data['timestamp'], $data['expiry'])
+                || (int) $data['expiry'] < time()
+            ) {
+                $this->deleteOTPAlternative($key);
+                return ['', null];
+            }
 
-        if (!is_array($data) || !isset($data['otp'], $data['timestamp'], $data['expiry'])) {
-            $this->deleteOTPAlternative($key);
-            return null;
-        }
+            $attempt = (int) ($data['attempts'] ?? 0) + 1;
+            if ($attempt > self::MAX_ATTEMPTS) {
+                return ['', null];
+            }
 
-        if ((int) $data['expiry'] < time()) {
-            $this->deleteOTPAlternative($key);
-            return null;
-        }
+            $data['attempts'] = $attempt;
+            $json = json_encode($data, JSON_THROW_ON_ERROR);
+            if (!rewind($handle) || !ftruncate($handle, 0) || fwrite($handle, $json) !== strlen($json)) {
+                return ['', null];
+            }
 
-        return [
-            'otp' => (string) $data['otp'],
-            'timestamp' => (int) $data['timestamp'],
-        ];
+            return [(string) $data['otp'], $attempt];
+        } finally {
+            fclose($handle);
+        }
     }
 
     private function deleteOTPAlternative(string $key): void
@@ -488,7 +558,7 @@ class EmailVerification
      */
     public function verifyPasswordResetOTP(string $email, string $providedOTP): ?array
     {
-        if (!$this->verifyOTP($email, $providedOTP, false)) {
+        if (!$this->consumeCode(self::PURPOSE_PASSWORD_RESET, $email, $providedOTP)) {
             return null;
         }
 
@@ -546,31 +616,21 @@ class EmailVerification
     }
 
     /**
-     * Check rate limiting status
-     *
-     * @param string $email User email
-     * @return bool True if rate limited
+     * Whether the address's codes had so many wrong attempts that no more are sent or accepted
+     * for now. Each new code allows MAX_ATTEMPTS more guesses, so they are limited together too.
      */
-    private function isRateLimited(string $email): bool
+    private function isRateLimited(string $purpose, string $email): bool
     {
-        $attempts = $this->cache->get(self::ATTEMPTS_PREFIX . $this->sanitizeEmailForCacheKey($email)) ?? 0;
-        return $attempts >= self::MAX_ATTEMPTS;
+        // Slots are taken in order, so the last one is taken only after all the others.
+        return $this->cache->has($this->wrongPrefix($purpose, $email) . ':' . self::MAX_WRONG_ATTEMPTS);
     }
 
-    /**
-     * Track failed verification attempts
-     *
-     * @param string $email User email
-     */
-    private function incrementAttempts(string $email): void
+    /** What the last code sent to the address was for, if that flow is not finished yet. */
+    public function lastPurpose(string $email): ?string
     {
-        $key = self::ATTEMPTS_PREFIX . $this->sanitizeEmailForCacheKey($email);
-        $attempts = (int)($this->cache->get($key) ?? 0) + 1;
-        $this->cache->set($key, $attempts, self::COOLDOWN_MINUTES * 60);
+        $purpose = $this->cache->get($this->lastPurposeKey($email));
 
-        if ($attempts >= self::MAX_ATTEMPTS) {
-            error_log("Account temporary locked for email: $email");
-        }
+        return is_string($purpose) ? $purpose : null;
     }
 
     /**
@@ -624,7 +684,7 @@ class EmailVerification
             }
 
             // Check rate limiting
-            if ($verifier->isRateLimited($email)) {
+            if ($verifier->isRateLimited(self::PURPOSE_PASSWORD_RESET, $email)) {
                 return [
                     'success' => false,
                     'message' => 'Too many attempts. Please try again later.',
@@ -637,7 +697,7 @@ class EmailVerification
 
             // Store OTP
             $hashedOTP = OTP::hashOTP($otp);
-            if (!$verifier->storeOTP($email, $hashedOTP)) {
+            if (!$verifier->storeOTP(self::PURPOSE_PASSWORD_RESET, $email, $hashedOTP)) {
                 throw new \RuntimeException('Failed to initialize password reset');
             }
 
@@ -739,6 +799,30 @@ class EmailVerification
 
             return $errorResult;
         }
+    }
+
+    private function codeKey(string $purpose, string $email): string
+    {
+        return ($purpose === self::PURPOSE_PASSWORD_RESET ? self::RESET_OTP_PREFIX : self::OTP_PREFIX)
+            . $this->sanitizeEmailForCacheKey($email);
+    }
+
+    /** The hash is salted, so it names this code and no later one. */
+    private function attemptPrefix(string $hash): string
+    {
+        return self::ATTEMPT_PREFIX . hash('sha256', $hash);
+    }
+
+    private function wrongPrefix(string $purpose, string $email): string
+    {
+        // Case-folded: some databases match an address in any case, so one account's count must
+        // not start over with each spelling.
+        return self::WRONG_PREFIX . $purpose . ':' . $this->sanitizeEmailForCacheKey(strtolower($email));
+    }
+
+    private function lastPurposeKey(string $email): string
+    {
+        return self::LAST_PURPOSE_PREFIX . $this->sanitizeEmailForCacheKey($email);
     }
 
     /**
