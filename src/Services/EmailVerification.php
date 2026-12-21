@@ -750,7 +750,7 @@ class EmailVerification
                     'otp' => $otp,
                     'expiry_minutes' => self::OTP_EXPIRY_MINUTES,
                     'subject' => 'Password reset requested',
-                    'title' => 'Password reset requested for',
+                    'title' => 'Password reset requested',
                     'template_name' => $templateName,
                 ],
                 ['channels' => ['email']]

@@ -26,6 +26,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   so a client can keep calling it from its reset screen with only the `email`. It also accepts
   `purpose` (`password_reset` or `email_verification`). It always sent an email-verification code.
 
+### Fixed
+- The password-reset email's heading read "Password reset requested for", an unfinished sentence.
+  It is now "Password reset requested".
+
 ### Upgrade notes
 - Password-reset codes sent before the upgrade (valid for 15 minutes) are not accepted after it;
   the user requests a new one.

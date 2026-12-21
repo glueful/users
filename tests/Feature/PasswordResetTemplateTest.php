@@ -88,6 +88,17 @@ final class PasswordResetTemplateTest extends AppTestCase
         self::assertSame('account.password_reset', $this->lastTemplate());
     }
 
+    public function testTheResetMailsHeadingIsAWholePhrase(): void
+    {
+        EmailVerification::sendPasswordResetEmail('template@example.com', $this->context);
+
+        self::assertNotSame([], $this->sent, 'no mail reached the email channel');
+        $data = $this->sent[count($this->sent) - 1];
+
+        // The mail's header prints this; it read "Password reset requested for".
+        self::assertSame('Password reset requested', $data['title'] ?? ($data['data']['title'] ?? null));
+    }
+
     private function lastTemplate(): ?string
     {
         self::assertNotSame([], $this->sent, 'no mail reached the email channel');
