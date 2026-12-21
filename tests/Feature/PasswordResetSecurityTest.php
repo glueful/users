@@ -46,7 +46,7 @@ final class PasswordResetSecurityTest extends AppTestCase
     {
         $this->seedUserWithPassword('u-reset', 'victim@example.com', 'victim', 'old-secret');
         $cache = $this->cache();
-        $cache->set('email_verification:' . $this->cacheEmail('victim@example.com'), [
+        $cache->set('password_reset_otp:' . $this->cacheEmail('victim@example.com'), [
             'otp' => OTP::hashOTP('123456'),
             'timestamp' => time(),
         ], 900);
@@ -131,7 +131,7 @@ final class PasswordResetSecurityTest extends AppTestCase
 
     private function issueResetToken(string $email, string $otp): string
     {
-        $this->cache()->set('email_verification:' . $this->cacheEmail($email), [
+        $this->cache()->set('password_reset_otp:' . $this->cacheEmail($email), [
             'otp' => OTP::hashOTP($otp),
             'timestamp' => time(),
         ], 900);

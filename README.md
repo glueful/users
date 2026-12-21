@@ -272,8 +272,8 @@ When `auth.two_factor.enabled` is false (default), the `/2fa/*` routes are not r
 ### Account lifecycle (prefix `/auth`)
 
 - `POST /auth/verify-email` – Send an email-verification OTP
-- `POST /auth/verify-otp` – Verify an emailed OTP (rate-limited 3/min). Use `purpose=password_reset` to receive a short-lived `reset_token`.
-- `POST /auth/resend-otp` – Resend an OTP (rate-limited 2 / 2 min)
+- `POST /auth/verify-otp` – Verify an emailed OTP (rate-limited 3/min; a code allows 5 attempts and works only for its purpose). Use `purpose=password_reset` to receive a short-lived `reset_token`.
+- `POST /auth/resend-otp` – Send a new OTP for the same purpose as the last one, or for the `purpose` given (rate-limited 2 / 2 min)
 - `POST /auth/forgot-password` – Begin password reset (emails a code)
 - `POST /auth/reset-password` – Complete password reset with the single-use `reset_token`
 
