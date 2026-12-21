@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.8.0] - 2026-12-21
+
 ### Security
 - **An emailed code allows five attempts.** Email-verification and password-reset codes had no
   limit of their own. Attempts are now counted on the code, before it is checked and with an
